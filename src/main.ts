@@ -1018,6 +1018,23 @@ class EgyptExplorerApp {
         <div class="px-4 py-2 scroll-mt-28" id="landmarks-grid-container">
           ${this.renderLandmarksGridContent(filteredLandmarks)}
         </div>
+
+        <!-- Home Page Footer -->
+        <footer class="px-4 pt-6 pb-2 mt-4">
+          <div class="rounded-2xl bg-gradient-to-br from-[#0b2545] via-[#091f3a] to-[#07192f] text-white border border-[#d4af37]/35 shadow-lg px-4 py-5 sm:px-6 sm:py-6 text-center">
+            <div class="flex items-center justify-center gap-2.5 mb-2.5">
+              <span class="h-px w-8 sm:w-12 bg-gradient-to-r from-transparent to-[#d4af37]/70"></span>
+              ${Icons.logo(22, '#d4af37')}
+              <span class="h-px w-8 sm:w-12 bg-gradient-to-l from-transparent to-[#d4af37]/70"></span>
+            </div>
+            <p dir="ltr" lang="en" class="text-sm sm:text-base font-bold tracking-wide text-[#f3cf65] font-serif">
+              Fellobater Faik &amp; Tadros Faik
+            </p>
+            <p dir="rtl" lang="ar" class="text-sm sm:text-base font-bold text-blue-100 mt-1.5 leading-relaxed">
+              فيلوباتير فايق وتادرس فايق
+            </p>
+          </div>
+        </footer>
       </div>
     `;
   }
