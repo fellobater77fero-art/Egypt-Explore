@@ -15,15 +15,21 @@ import {
 import { I18N, LANGUAGES, LanguageCode } from './data/i18n';
 import { Icons } from './utils/icons';
 import { SolarBoatAudioPlayer } from './utils/solarBoatAudio';
+import {
+  AuthUser,
+  isGoogleClientConfigured,
+  logVisitorToGoogleSheet,
+  signInWithGoogleGIS,
+} from './utils/auth';
 import './index.css';
 
 const FALLBACK_LANDMARK_IMAGE =
   'https://images.unsplash.com/photo-1572252009286-268acec5ca0a?auto=format&fit=crop&w=900&q=80';
 
-type Screen = 'splash' | 'language' | 'home' | 'detail' | 'favorites' | 'settings';
+type Screen = 'splash' | 'login' | 'language' | 'home' | 'detail' | 'favorites' | 'settings';
 
 class EgyptExplorerApp {
-  private currentScreen: Screen = 'splash';
+  private currentScreen: Screen = 'login';
   private currentLanguage: LanguageCode = 'ar';
   private activeLandmark: Landmark | null = null;
   private selectedGovernorate: string = 'all';
@@ -40,6 +46,10 @@ class EgyptExplorerApp {
   private showDrawer: boolean = false;
   private showNotifications: boolean = false;
   private showLanguageModal: boolean = false;
+  private currentUser: AuthUser | null = null;
+  private isSigningIn: boolean = false;
+  private showGooglePromptModal: boolean = false;
+  private loginError: string = '';
 
   private appContainer: HTMLElement;
 
@@ -94,6 +104,18 @@ class EgyptExplorerApp {
           this.favorites = new Set(parsed);
         }
       }
+      const savedUser = this.safeGetStorage('ee_user');
+      if (savedUser) {
+        const parsedUser = JSON.parse(savedUser) as Partial<AuthUser>;
+        if (parsedUser && typeof parsedUser.email === 'string' && typeof parsedUser.name === 'string') {
+          this.currentUser = {
+            name: parsedUser.name,
+            email: parsedUser.email,
+            picture: parsedUser.picture,
+            signedInAt: parsedUser.signedInAt || new Date().toISOString(),
+          };
+        }
+      }
     } catch (e) {
       console.warn('Storage read error', e);
     }
@@ -116,19 +138,73 @@ class EgyptExplorerApp {
 
   private init() {
     this.applyDirection();
+    this.currentScreen = this.currentUser ? 'splash' : 'login';
     this.render();
 
-    // Auto-advance splash screen to home or language selection
-    setTimeout(() => {
-      if (this.currentScreen === 'splash') {
-        const hasSavedLang = this.safeGetStorage('ee_lang');
-        if (!hasSavedLang) {
-          this.setScreen('language');
-        } else {
-          this.setScreen('home');
+    // Auto-advance splash screen for already signed-in visitors
+    if (this.currentScreen === 'splash') {
+      setTimeout(() => {
+        if (this.currentScreen === 'splash') {
+          if (!this.currentUser) {
+            this.setScreen('login');
+            return;
+          }
+          const hasSavedLang = this.safeGetStorage('ee_lang');
+          if (!hasSavedLang) {
+            this.setScreen('language');
+          } else {
+            this.setScreen('home');
+          }
         }
+      }, 2400);
+    }
+  }
+
+  private async handleGoogleSignInClick() {
+    if (this.isSigningIn) return;
+    this.loginError = '';
+
+    if (isGoogleClientConfigured()) {
+      this.isSigningIn = true;
+      this.render();
+      try {
+        const user = await signInWithGoogleGIS();
+        await this.completeSignIn(user);
+      } catch (err) {
+        console.warn('Google sign-in error:', err);
+        this.isSigningIn = false;
+        this.loginError = this.t('loginErrorMsg');
+        this.render();
       }
-    }, 2400);
+    } else {
+      this.showGooglePromptModal = true;
+      this.render();
+    }
+  }
+
+  private async completeSignIn(user: AuthUser) {
+    this.currentUser = user;
+    this.safeSetStorage('ee_user', JSON.stringify(user));
+    this.isSigningIn = false;
+    this.showGooglePromptModal = false;
+    this.loginError = '';
+
+    // Send Name, Email, and Timestamp to Google Sheets Web App URL
+    void logVisitorToGoogleSheet(user);
+
+    // Automatically redirect to the language selection page
+    this.setScreen('language');
+  }
+
+  private signOut() {
+    this.currentUser = null;
+    try {
+      localStorage.removeItem('ee_user');
+    } catch {
+      // ignore storage removal errors
+    }
+    this.showDrawer = false;
+    this.setScreen('login');
   }
 
   private applyDirection() {
@@ -399,6 +475,9 @@ class EgyptExplorerApp {
     let contentHtml = '';
 
     switch (this.currentScreen) {
+      case 'login':
+        contentHtml = this.renderLoginScreen();
+        break;
       case 'splash':
         contentHtml = this.renderSplashScreen();
         break;
@@ -420,6 +499,7 @@ class EgyptExplorerApp {
     }
 
     const modalsHtml = `
+      ${this.showGooglePromptModal ? this.renderGoogleSignInModal() : ''}
       ${this.showLanguageModal ? this.renderLanguageModal() : ''}
       ${this.showNotifications ? this.renderNotificationsModal() : ''}
       ${this.showDrawer ? this.renderDrawerMenu() : ''}
@@ -434,6 +514,152 @@ class EgyptExplorerApp {
     `;
 
     this.attachEventListeners();
+  }
+
+  // ==========================================
+  // SCREEN 0: INITIAL LANDING / GOOGLE LOGIN
+  // ==========================================
+  private renderLoginScreen(): string {
+    return `
+      <div class="min-h-screen flex flex-col justify-between p-6 sm:p-10 bg-gradient-to-b from-[#0b2545] via-[#07192f] to-[#040e1a] text-white animate-fade-in relative overflow-hidden">
+        <!-- Subtle Golden Radial Glow -->
+        <div class="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 w-[420px] h-[420px] rounded-full bg-[#d4af37]/10 blur-3xl"></div>
+
+        <div class="relative z-10 w-full flex justify-between items-center opacity-60 pt-2 text-[10px] sm:text-xs tracking-widest uppercase font-mono text-[#d4af37]">
+          <span>★ 27 GOVERNORATES ★</span>
+          <span>★ 1,119 SITES ★</span>
+        </div>
+
+        <div class="relative z-10 my-auto py-8 flex flex-col items-center text-center max-w-md mx-auto w-full">
+          <div class="w-24 h-24 sm:w-28 sm:h-28 rounded-3xl bg-gradient-to-tr from-[#133b6b] to-[#07192f] p-4 flex items-center justify-center border-2 border-[#d4af37] shadow-[0_0_35px_rgba(212,175,55,0.35)] mb-5 gold-glow">
+            ${Icons.logo(74, '#f59e0b')}
+          </div>
+
+          <span class="inline-block px-3 py-1 rounded-full bg-[#d4af37]/15 border border-[#d4af37]/45 text-[#f3cf65] text-[10px] sm:text-xs font-extrabold tracking-widest uppercase mb-3">
+            Egypt Explorer • مستكشف مصر
+          </span>
+
+          <h1 dir="ltr" class="text-3xl sm:text-4xl font-black tracking-tight bg-gradient-to-r from-white via-[#fef3c7] to-[#d4af37] bg-clip-text text-transparent font-serif leading-tight">
+            Egypt Explorer
+          </h1>
+          <p dir="rtl" lang="ar" class="text-lg sm:text-xl text-[#f3cf65] font-bold mt-1.5 drop-shadow">
+            مستكشف مصر — مصر حكاية لا تنتهي
+          </p>
+
+          <div class="w-full mt-7 p-6 rounded-3xl bg-white/5 backdrop-blur-md border border-[#d4af37]/35 shadow-2xl space-y-5">
+            <div class="space-y-1.5">
+              <h2 class="text-lg sm:text-xl font-bold text-white font-serif">
+                ${this.t('loginWelcomeTitle')}
+              </h2>
+              <p class="text-xs sm:text-sm text-blue-100/80 leading-relaxed">
+                ${this.t('loginSubtitle')}
+              </p>
+            </div>
+
+            <div class="grid grid-cols-3 gap-2 text-center py-2.5 border-y border-white/10 text-[11px]">
+              <div>
+                <span class="block text-base font-extrabold text-[#f3cf65] font-mono">27</span>
+                <span class="text-blue-200/75">Governorates</span>
+              </div>
+              <div class="border-x border-white/10">
+                <span class="block text-base font-extrabold text-[#f3cf65] font-mono">1,119</span>
+                <span class="text-blue-200/75">Landmarks</span>
+              </div>
+              <div>
+                <span class="block text-base font-extrabold text-[#f3cf65] font-mono">5</span>
+                <span class="text-blue-200/75">Languages</span>
+              </div>
+            </div>
+
+            ${
+              this.loginError
+                ? `<div class="p-3 rounded-xl bg-red-500/15 border border-red-400/40 text-red-200 text-xs font-medium">${this.escapeHtml(this.loginError)}</div>`
+                : ''
+            }
+
+            <button
+              type="button"
+              id="btn-google-signin"
+              ${this.isSigningIn ? 'disabled' : ''}
+              class="w-full py-3.5 px-5 rounded-2xl bg-white hover:bg-[#fef9e7] text-[#0b2545] font-bold text-sm sm:text-base shadow-[0_10px_28px_rgba(212,175,55,0.28)] border-2 border-[#d4af37]/80 hover:border-[#d4af37] active:scale-[0.98] transition-all flex items-center justify-center gap-3 cursor-pointer disabled:opacity-70 disabled:cursor-wait"
+            >
+              ${Icons.googleLogo(22)}
+              <span>${this.isSigningIn ? this.t('signingIn') : 'Sign in with Google'}</span>
+            </button>
+
+            <p class="text-[11px] text-blue-200/65 leading-relaxed">
+              ${this.t('loginPrivacyNote')}
+            </p>
+          </div>
+        </div>
+
+        <div class="relative z-10 text-center pb-2 text-[11px] text-blue-200/50">
+          <span>Egypt Explorer • Official Heritage &amp; Tourism Guide</span>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderGoogleSignInModal(): string {
+    return `
+      <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fade-in">
+        <div class="bg-[#0b2545] text-white rounded-3xl max-w-sm w-full p-6 border-2 border-[#d4af37] shadow-2xl relative">
+          <button type="button" id="btn-close-google-modal" class="absolute top-4 right-4 rtl:right-auto rtl:left-4 text-gray-300 hover:text-white cursor-pointer" aria-label="Close">
+            ${Icons.close(20)}
+          </button>
+
+          <div class="flex flex-col items-center text-center mb-5">
+            <div class="w-12 h-12 rounded-2xl bg-white flex items-center justify-center shadow-md mb-3">
+              ${Icons.googleLogo(26)}
+            </div>
+            <h3 class="text-lg font-bold font-serif text-[#f3cf65]">
+              ${this.t('loginModalTitle')}
+            </h3>
+            <p class="text-xs text-blue-100/80 mt-1 leading-relaxed">
+              ${this.t('loginModalDesc')}
+            </p>
+          </div>
+
+          <form id="google-signin-form" class="space-y-3.5">
+            <div>
+              <label for="google-input-name" class="block text-xs font-bold text-[#f3cf65] mb-1">
+                ${this.t('fullNameLabel')}
+              </label>
+              <input
+                type="text"
+                id="google-input-name"
+                required
+                minlength="2"
+                placeholder="${this.escapeHtml(this.t('fullNamePlaceholder'))}"
+                class="w-full px-3.5 py-2.5 rounded-xl bg-white/10 border border-white/20 text-white placeholder-blue-200/50 text-sm focus:outline-none focus:border-[#d4af37]"
+              />
+            </div>
+
+            <div>
+              <label for="google-input-email" class="block text-xs font-bold text-[#f3cf65] mb-1">
+                ${this.t('emailLabel')}
+              </label>
+              <input
+                type="email"
+                id="google-input-email"
+                required
+                dir="ltr"
+                placeholder="${this.escapeHtml(this.t('emailPlaceholder'))}"
+                class="w-full px-3.5 py-2.5 rounded-xl bg-white/10 border border-white/20 text-white placeholder-blue-200/50 text-sm focus:outline-none focus:border-[#d4af37]"
+              />
+            </div>
+
+            <button
+              type="submit"
+              class="w-full mt-2 py-3 px-4 rounded-xl bg-gradient-to-r from-[#d4af37] to-[#e5a93c] text-[#07192f] font-bold text-sm shadow-lg hover:brightness-110 active:scale-95 transition flex items-center justify-center gap-2 cursor-pointer"
+            >
+              ${Icons.googleLogo(18)}
+              <span>${this.t('continueWithGoogle')}</span>
+            </button>
+          </form>
+        </div>
+      </div>
+    `;
   }
 
   // ==========================================
@@ -1497,6 +1723,31 @@ class EgyptExplorerApp {
         </header>
 
         <div class="p-4 space-y-4 max-w-2xl mx-auto w-full">
+          ${
+            this.currentUser
+              ? `
+            <!-- Signed-in Account Row -->
+            <div class="bg-[var(--card-bg)] p-4 rounded-2xl border border-[var(--border-light)] shadow-sm flex items-center justify-between gap-3">
+              <div class="flex items-center gap-3 min-w-0">
+                <div class="w-10 h-10 rounded-full bg-[#0b2545] text-[#f3cf65] border border-[#d4af37]/60 flex items-center justify-center font-bold text-sm flex-shrink-0">
+                  ${this.escapeHtml(this.currentUser.name.charAt(0).toUpperCase())}
+                </div>
+                <div class="min-w-0">
+                  <h4 class="font-bold text-sm text-[var(--text-main)] truncate">
+                    ${this.t('signedInAs', { name: this.escapeHtml(this.currentUser.name) })}
+                  </h4>
+                  <p dir="ltr" class="text-xs text-[var(--text-muted)] truncate">
+                    ${this.escapeHtml(this.currentUser.email)}
+                  </p>
+                </div>
+              </div>
+              <button id="btn-sign-out" class="py-2 px-3.5 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/40 text-red-700 dark:text-red-300 text-xs font-bold hover:brightness-95 transition flex-shrink-0 cursor-pointer">
+                ${this.t('signOutBtn')}
+              </button>
+            </div>
+          `
+              : ''
+          }
           <!-- Language Selector Row -->
           <div class="bg-[var(--card-bg)] p-4 rounded-2xl border border-[var(--border-light)] shadow-sm flex items-center justify-between">
             <div>
@@ -1577,7 +1828,7 @@ class EgyptExplorerApp {
   // (AI Assistant & Map View completely removed)
   // ==========================================
   private renderBottomNavigation(): string {
-    if (this.currentScreen === 'splash' || this.currentScreen === 'language') {
+    if (this.currentScreen === 'splash' || this.currentScreen === 'login' || this.currentScreen === 'language') {
       return '';
     }
 
@@ -1790,10 +2041,52 @@ class EgyptExplorerApp {
   // EVENT LISTENERS & DOM HOOKS
   // ==========================================
   private attachEventListeners() {
+    // Landing / Login screen: Sign in with Google button & modal
+    const googleSignInBtn = document.getElementById('btn-google-signin');
+    if (googleSignInBtn) {
+      googleSignInBtn.addEventListener('click', () => {
+        void this.handleGoogleSignInClick();
+      });
+    }
+
+    const closeGoogleModalBtn = document.getElementById('btn-close-google-modal');
+    if (closeGoogleModalBtn) {
+      closeGoogleModalBtn.addEventListener('click', () => {
+        this.showGooglePromptModal = false;
+        this.render();
+      });
+    }
+
+    const googleSignInForm = document.getElementById('google-signin-form') as HTMLFormElement | null;
+    if (googleSignInForm) {
+      googleSignInForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const nameInput = document.getElementById('google-input-name') as HTMLInputElement | null;
+        const emailInput = document.getElementById('google-input-email') as HTMLInputElement | null;
+        const name = nameInput?.value.trim() || '';
+        const email = emailInput?.value.trim() || '';
+        if (!name || !email) {
+          this.loginError = this.t('loginErrorMsg');
+          this.showGooglePromptModal = false;
+          this.render();
+          return;
+        }
+        void this.completeSignIn({
+          name,
+          email,
+          signedInAt: new Date().toISOString(),
+        });
+      });
+    }
+
     // Splash screen continue
     const skipSplashBtn = document.getElementById('btn-splash-skip');
     if (skipSplashBtn) {
       skipSplashBtn.addEventListener('click', () => {
+        if (!this.currentUser) {
+          this.setScreen('login');
+          return;
+        }
         const hasSavedLang = this.safeGetStorage('ee_lang');
         if (!hasSavedLang) {
           this.setScreen('language');
@@ -2127,6 +2420,13 @@ class EgyptExplorerApp {
     if (toggleThemeBtn) {
       toggleThemeBtn.addEventListener('click', () => {
         this.toggleTheme();
+      });
+    }
+
+    const signOutBtn = document.getElementById('btn-sign-out');
+    if (signOutBtn) {
+      signOutBtn.addEventListener('click', () => {
+        this.signOut();
       });
     }
 
